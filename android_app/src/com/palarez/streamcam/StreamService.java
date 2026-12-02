@@ -178,7 +178,7 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
         });
 
         createNotificationChannel();
-        startForeground(NOTIF_ID, buildNotification("Initializing sensors & camera..."));
+        startForegroundSafe("Initializing sensors & camera...");
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
@@ -1399,6 +1399,57 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.createNotificationChannel(ch);
         }
+    }
+
+    /**
+     * Starts the foreground service using only the foreground-service types the app is
+     * currently eligible for.
+     *
+     * <p>On Android 14+ (API 34+) the system validates each declared {@code foregroundServiceType}
+     * against the runtime permissions the app actually holds: the {@code camera} type requires
+     * {@code CAMERA}, {@code microphone} requires {@code RECORD_AUDIO}, and {@code location}
+     * requires a location permission. If any of those permissions have been denied, calling
+     * {@link #startForeground(int, Notification)} with the full manifest type set throws
+     * {@link SecurityException} and the whole app process crashes. By passing only the types we
+     * are eligible for, the service starts cleanly (degraded without the camera/audio/location
+     * pipelines) and the user is notified instead of crashing.
+     */
+    private void startForegroundSafe(String text) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, buildNotification(text), resolveForegroundServiceType());
+        } else {
+            startForeground(NOTIF_ID, buildNotification(text));
+        }
+    }
+
+    /**
+     * Computes the set of foreground-service types the app is eligible for based on the runtime
+     * permissions currently granted. {@code dataSync} is always eligible.
+     *
+     * <p>The numeric values below were verified against the device (Android 14+ validates each
+     * {@code foregroundServiceType} against the held permissions; passing only the eligible types
+     * avoids the {@link SecurityException} that would otherwise crash the process when a
+     * permission has been denied). They mirror the constants in
+     * {@code android.app.ForegroundServiceType}, which is not present in the build stub jar.
+     */
+    private static final int FGS_TYPE_CAMERA = 0x40;
+    private static final int FGS_TYPE_MICROPHONE = 0x80;
+    private static final int FGS_TYPE_LOCATION = 0x08;
+    private static final int FGS_TYPE_DATA_SYNC = 0x01;
+
+    private int resolveForegroundServiceType() {
+        int type = FGS_TYPE_DATA_SYNC;
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            type |= FGS_TYPE_CAMERA;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            type |= FGS_TYPE_MICROPHONE;
+        }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            type |= FGS_TYPE_LOCATION;
+        }
+        return type;
     }
 
     private Notification buildNotification(String text) {

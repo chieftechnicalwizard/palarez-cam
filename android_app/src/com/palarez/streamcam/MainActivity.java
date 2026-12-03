@@ -236,7 +236,23 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        boolean cameraDenied = false;
+        for (int i = 0; i < permissions.length; i++) {
+            if (Manifest.permission.CAMERA.equals(permissions[i])
+                    && grantResults[i] != PackageManager.PERMISSION_GRANTED) {
+                cameraDenied = true;
+                break;
+            }
+        }
         startAndBindEngine();
+        if (cameraDenied) {
+            new AlertDialog.Builder(this)
+                .setTitle("Camera Permission Required")
+                .setMessage("PalaRez StreamCam needs the camera permission to capture and stream video.\n\n"
+                    + "Open Settings > Apps > PalaRez StreamCam > Permissions and allow Camera to continue.")
+                .setPositiveButton("OK", null)
+                .show();
+        }
     }
 
     private void startAndBindEngine() {
@@ -1248,6 +1264,15 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(syncReceiver, f, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(syncReceiver, f);
         uiHandler.post(uiTicker);
+        // Recover from a mid-session camera permission revocation: if the permission is now
+        // granted but the camera pipeline is still reporting a camera error, restart it so the
+        // preview and stream recover without requiring a full app restart.
+        if (svc != null
+                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                && svc.getTelemetry().lastError != null
+                && svc.getTelemetry().lastError.startsWith("CAMERA_")) {
+            svc.restartCameraPipeline();
+        }
     }
 
     @Override

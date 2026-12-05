@@ -110,6 +110,26 @@ public final class ProCameraController {
     private CameraSpec activeSpec;
     private SettingsStore activeSettings;
     private volatile StillCallback pendingStillCallback;
+    private java.util.function.Consumer<String> errorListener;
+
+    /**
+     * Registers a callback invoked (on the Camera2 thread) whenever the camera fails:
+     * {@code onError}, {@code onConfigureFailed}, or {@code onDisconnected}. This lets the
+     * owning service surface a camera failure (e.g. permission revoked mid-session) to the UI and
+     * the API instead of silently freezing on "camera warming up".
+     */
+    public void setErrorListener(java.util.function.Consumer<String> listener) {
+        this.errorListener = listener;
+    }
+
+    private void notifyError(String reason) {
+        if (errorListener != null) {
+            try {
+                errorListener.accept(reason);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     public ProCameraController(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -230,7 +250,10 @@ public final class ProCameraController {
 
     public synchronized void start(Surface glInputSurface, SettingsStore cfg, Runnable onReady) {
         stop();
-        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            notifyError("Camera permission denied");
+            return;
+        }
         this.glInputSurface = glInputSurface;
         this.activeSettings = cfg;
         this.activeSpec = findSpec(cfg.getCameraId());
@@ -265,11 +288,13 @@ public final class ProCameraController {
                 public void onDisconnected(CameraDevice camera) {
                     camera.close();
                     cameraDevice = null;
+                    notifyError("Camera disconnected (permission revoked or hardware fault)");
                 }
                 @Override
                 public void onError(CameraDevice camera, int error) {
                     camera.close();
                     cameraDevice = null;
+                    notifyError("Camera error (code " + error + ")");
                 }
             }, camHandler);
         } catch (CameraAccessException | SecurityException ignored) {}
@@ -287,7 +312,9 @@ public final class ProCameraController {
                     if (onReady != null) onReady.run();
                 }
                 @Override
-                public void onConfigureFailed(CameraCaptureSession session) {}
+                public void onConfigureFailed(CameraCaptureSession session) {
+                    notifyError("Capture session failed to configure");
+                }
             }, camHandler);
         } catch (Throwable ignored) {}
     }

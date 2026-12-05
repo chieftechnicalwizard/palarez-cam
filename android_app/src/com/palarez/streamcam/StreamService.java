@@ -122,6 +122,7 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
 
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private volatile String lastNotificationText = null;
     private ScheduledExecutorService ticker;
     private NsdManager nsdManager;
     private NsdManager.RegistrationListener nsdListener;
@@ -187,13 +188,17 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
+            // Created here, but only acquired while a stream is active (see updateResourceLocks()).
+            // Holding a PARTIAL_WAKE_LOCK 24/7 kept the CPU out of sleep even when idle, draining
+            // battery and adding thermal load.
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PalaRezStreamCam::WakeLock");
-            wakeLock.acquire();
         }
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         if (wm != null) {
+            // Created here, but only acquired while a stream is active (see updateResourceLocks()).
+            // Holding WIFI_MODE_FULL_LOW_LATENCY 24/7 kept the Wi-Fi radio from entering low-power
+            // states even when idle, draining battery and adding thermal load.
             wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PalaRezStreamCam::WifiLock");
-            wifiLock.acquire();
         }
 
         telemetry.start(cfg.getSensorIntervalMs(), cfg.isRawSensorsEnabled());
@@ -905,9 +910,42 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
             new Thread(() -> postJson(archUrl.replaceAll("/+$", "") + "/api/ingest/telemetry", snap)).start();
         }
 
-        updateNotification(telemetry.rtmpConnected
+        updateResourceLocks();
+
+        String notifText = telemetry.rtmpConnected
             ? String.format(Locale.US, "LIVE %.1ffps | %d kbps | http://%s:%d", telemetry.measuredFps, Math.round(telemetry.measuredKbps), telemetry.getLocalIpv4(), cfg.getLocalHttpPort())
-            : String.format(Locale.US, "%s | http://%s:%d", telemetry.rtmpState, telemetry.getLocalIpv4(), cfg.getLocalHttpPort()));
+            : String.format(Locale.US, "%s | http://%s:%d", telemetry.rtmpState, telemetry.getLocalIpv4(), cfg.getLocalHttpPort());
+        // Only refresh the foreground notification when the text actually changes, avoiding a
+        // notification update every 500 ms (which is noisy and unnecessary once the state is stable).
+        if (!notifText.equals(lastNotificationText)) {
+            lastNotificationText = notifText;
+            updateNotification(notifText);
+        }
+    }
+
+    /**
+     * Acquires the Wi-Fi lock and the partial WakeLock only while there is an active outbound stream
+     * (RTMP streaming or an active HTTP-FLV client) and releases them otherwise. This lets the
+     * Wi-Fi radio enter low-power states and the CPU enter sleep while the phone is idle, reducing
+     * battery drain and thermal load, while still keeping low-latency Wi-Fi and an awake CPU during
+     * an active broadcast.
+     */
+    private void updateResourceLocks() {
+        boolean needed = streamingActive || !flvClients.isEmpty();
+        if (wifiLock != null) {
+            if (needed && !wifiLock.isHeld()) {
+                try { wifiLock.acquire(); } catch (Throwable ignored) {}
+            } else if (!needed && wifiLock.isHeld()) {
+                try { wifiLock.release(); } catch (Throwable ignored) {}
+            }
+        }
+        if (wakeLock != null) {
+            if (needed && !wakeLock.isHeld()) {
+                try { wakeLock.acquire(); } catch (Throwable ignored) {}
+            } else if (!needed && wakeLock.isHeld()) {
+                try { wakeLock.release(); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private void uploadCaptureAsync(String baseUrl, String name, byte[] jpeg, JSONObject meta) {

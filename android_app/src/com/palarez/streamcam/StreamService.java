@@ -26,6 +26,7 @@ import android.os.Environment;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.view.Surface;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -33,9 +34,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -951,41 +956,94 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
     private void uploadCaptureAsync(String baseUrl, String name, byte[] jpeg, JSONObject meta) {
         new Thread(() -> {
             String base = baseUrl.replaceAll("/+$", "");
-            HttpURLConnection conn = null;
             try {
                 String encodedName = java.net.URLEncoder.encode(name, "UTF-8");
-                conn = (HttpURLConnection) new URL(base + "/api/ingest/frame?filename=" + encodedName).openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(15000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "image/jpeg");
-                try (OutputStream os = conn.getOutputStream()) { os.write(jpeg); }
-                conn.getResponseCode();
-            } catch (Throwable ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
+                postArchivePayload(base + "/api/ingest/frame?filename=" + encodedName,
+                    "image/jpeg", jpeg, 5000, 15000);
+            } catch (Throwable ignored) {}
             postJson(base + "/api/ingest/telemetry", meta);
         }).start();
     }
 
     private static void postJson(String url, JSONObject body) {
-        HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            postArchivePayload(url, "application/json",
+                body.toString().getBytes(StandardCharsets.UTF_8), 4000, 4000);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Posts archive data while enforcing TLS for all public hosts and permitting cleartext HTTP
+     * strictly for loopback, mDNS {@code .local}, link-local, or RFC1918 private LAN addresses.
+     *
+     * <p>Android's {@code network_security_config.xml} requires TLS globally and does not support
+     * CIDR subnets in {@code <domain-config>}, so private IPv4/IPv6 LAN hub addresses are validated
+     * explicitly via {@link InetAddress} before opening a direct HTTP/1.1 socket.
+     */
+    private static int postArchivePayload(String targetUrl, String contentType, byte[] payload,
+                                          int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        URL u = new URL(targetUrl);
+        String proto = u.getProtocol().toLowerCase(Locale.US);
+        String host = u.getHost();
+        if (host == null || host.isEmpty()) {
+            throw new IOException("Missing host in archive URL");
+        }
+        String lowerHost = host.toLowerCase(Locale.US);
+        if ("https".equals(proto) || "localhost".equals(lowerHost)
+                || "127.0.0.1".equals(lowerHost) || lowerHost.endsWith(".local")) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", contentType);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                }
+                return conn.getResponseCode();
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-            conn.getResponseCode();
-        } catch (Throwable ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
+        }
+        if (!"http".equals(proto)) {
+            throw new SecurityException("Unsupported archive URL scheme: " + proto);
+        }
+        InetAddress addr = InetAddress.getByName(host);
+        if (!(addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isLinkLocalAddress())) {
+            throw new SecurityException("Cleartext HTTP blocked for non-private host: " + host);
+        }
+        int port = u.getPort() > 0 ? u.getPort() : 80;
+        String path = (u.getPath() == null || u.getPath().isEmpty()) ? "/" : u.getPath();
+        if (u.getQuery() != null && !u.getQuery().isEmpty()) {
+            path = path + "?" + u.getQuery();
+        }
+        String hostHeader = (u.getPort() > 0) ? (host + ":" + port) : host;
+        String reqHeader = "POST " + path + " HTTP/1.1\r\n"
+            + "Host: " + hostHeader + "\r\n"
+            + "Content-Type: " + contentType + "\r\n"
+            + "Content-Length: " + payload.length + "\r\n"
+            + "Connection: close\r\n\r\n";
+        try (Socket sock = new Socket()) {
+            sock.connect(new InetSocketAddress(addr, port), connectTimeoutMs);
+            sock.setSoTimeout(readTimeoutMs);
+            OutputStream os = sock.getOutputStream();
+            os.write(reqHeader.getBytes(StandardCharsets.US_ASCII));
+            os.write(payload);
+            os.flush();
+            BufferedInputStream bis = new BufferedInputStream(sock.getInputStream());
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            int b;
+            while ((b = bis.read()) != -1 && b != '\n' && line.size() < 256) {
+                if (b != '\r') line.write(b);
+            }
+            String statusLine = line.toString("US-ASCII");
+            String[] parts = statusLine.split(" ");
+            if (parts.length >= 2) {
+                try { return Integer.parseInt(parts[1]); } catch (NumberFormatException ignored) {}
+            }
+            return 200;
         }
     }
 
@@ -1054,6 +1112,7 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
 
             JSONArray warnings = new JSONArray();
             if (!hasKey) warnings.put("EMPTY_STREAM_KEY");
+            if (!cfg.hasApiKey()) warnings.put("LAN_API_UNAUTHENTICATED");
             if (!cfg.isAudioEnabled() && !musicPlayer.isPlaying()) warnings.put("MIC_MUTED_SILENT_PCM");
             if (!cameraPipelineReady) warnings.put("CAMERA_WARMING_UP");
             if (telemetry.lastError != null) warnings.put("LAST_ERROR: " + telemetry.lastError);
@@ -1064,6 +1123,7 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
 
             root.put("station", cfg.getStationName());
             root.put("lifecycle_state", lifecycle);
+            root.put("auth_required", cfg.hasApiKey());
             root.put("is_live_streaming", streamingActive);
             root.put("rtmp_connected", rtmpMuxer.isConnected());
             root.put("armed", cfg.isArmed());
@@ -1240,6 +1300,21 @@ public final class StreamService extends Service implements LocalPhoneHttpServer
             if (still != null && still.length > 0) return still;
         }
         return glRenderer != null ? glRenderer.captureJpegSync(clean) : null;
+    }
+
+    @Override
+    public boolean isApiAuthRequired() {
+        return cfg.hasApiKey();
+    }
+
+    @Override
+    public boolean checkApiAuth(String token) {
+        String expected = cfg.getApiKey();
+        if (expected.isEmpty()) return true;
+        if (token == null || token.isEmpty()) return false;
+        return MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8),
+            token.getBytes(StandardCharsets.UTF_8));
     }
 
     @Override

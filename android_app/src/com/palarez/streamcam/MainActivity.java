@@ -46,6 +46,7 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -165,6 +166,9 @@ public final class MainActivity extends Activity {
     private EditText rtmpKeyInput;
     private Button keyRevealBtn;
     private boolean keyRevealed = false;
+    private EditText apiKeyInput;
+    private Button apiKeyRevealBtn;
+    private boolean apiKeyRevealed = false;
     private EditText archiveInput;
     private EditText stationInput;
     private EditText bitrateInput;
@@ -286,6 +290,8 @@ public final class MainActivity extends Activity {
         vfWrap.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, vfHeight));
 
         previewView = new SurfaceView(this);
+        previewView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        previewView.setContentDescription("Live camera preview. Double-tap to toggle 2.5x focus loupe");
         previewView.setLayoutParams(new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         previewView.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -323,6 +329,9 @@ public final class MainActivity extends Activity {
                 loupeActive = !loupeActive;
                 if (svc != null) svc.setPreviewLoupe(loupeActive);
                 loupeBadgeView.setVisibility(loupeActive ? View.VISIBLE : View.GONE);
+                previewView.setContentDescription(loupeActive
+                    ? "Live camera preview, 2.5x focus loupe active. Double-tap to return to 1.0x framing"
+                    : "Live camera preview. Double-tap to toggle 2.5x focus loupe");
                 Toast.makeText(MainActivity.this,
                     loupeActive ? "2.5x Preview Focus Loupe ON" : "1.0x Full Framing", Toast.LENGTH_SHORT).show();
                 return true;
@@ -441,6 +450,8 @@ public final class MainActivity extends Activity {
         curtain.setGravity(Gravity.CENTER);
         curtain.setBackgroundColor(Color.parseColor("#FA000000"));
         curtain.setVisibility(View.GONE);
+        curtain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        curtain.setContentDescription("Sanctuary blackout active. Double-tap anywhere to restore cockpit");
         TextView cTxt = new TextView(this);
         cTxt.setText("SANCTUARY BLACKOUT ACTIVE\n\nDouble-tap anywhere to restore Cockpit");
         cTxt.setGravity(Gravity.CENTER);
@@ -505,7 +516,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout fmtCard = makeCard(root, "BROADCAST PROFILE & STREAM ENCODER");
         fmtCard.addView(smallLabel("1-Tap Stream Preset"));
-        presetSpinner = makeSpinner(fmtCard);
+        presetSpinner = makeSpinner(fmtCard, "1-Tap Stream Preset");
         List<String> presetLabels = new ArrayList<>();
         for (SettingsStore.StreamPreset p : SettingsStore.PRESETS) presetLabels.add(p.label);
         presetLabels.add("Custom (Manual Res / FPS / Bitrate)");
@@ -527,10 +538,12 @@ public final class MainActivity extends Activity {
         LinearLayout fmtRow = new LinearLayout(this);
         fmtRow.setOrientation(LinearLayout.HORIZONTAL);
         resSpinner = new Spinner(this);
+        resSpinner.setContentDescription("Video resolution");
         resSpinner.setBackground(pillBg(COL_INPUT, COL_BORDER, 8));
         resSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
             new String[] { "1920x1080 (1080p)", "1280x720 (720p)", "2560x1440 (2K)" }));
         fpsSpinner = new Spinner(this);
+        fpsSpinner.setContentDescription("Video frame rate");
         fpsSpinner.setBackground(pillBg(COL_INPUT, COL_BORDER, 8));
         fpsSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
             new String[] { "15 fps", "24 fps", "30 fps" }));
@@ -566,7 +579,7 @@ public final class MainActivity extends Activity {
 
         focusLabel = smallLabel("Focus Distance: Auto");
         focusCard.addView(focusLabel);
-        focusSeek = makeSeek(100, p -> {
+        focusSeek = makeSeek("Manual focus distance", 100, p -> {
             ProCameraController.CameraSpec sp = svc != null ? svc.getCameraController().getActiveSpec() : null;
             float maxD = sp != null && sp.minFocusDiopter > 0 ? sp.minFocusDiopter : 10f;
             float diopter = (p / 100f) * maxD;
@@ -580,7 +593,7 @@ public final class MainActivity extends Activity {
 
         zoomLabel = smallLabel("Zoom Ratio: 1.0x");
         focusCard.addView(zoomLabel);
-        zoomSeek = makeSeek(70, p -> {
+        zoomSeek = makeSeek("Zoom ratio", 70, p -> {
             float z = 1.0f + (p / 10f);
             cfg.setZoomRatio(z);
             if (svc != null) svc.applyLiveCameraControls();
@@ -596,7 +609,7 @@ public final class MainActivity extends Activity {
         focusCard.addView(stabSwitch);
 
         focusCard.addView(smallLabel("Camera Mount Rotation Fix"));
-        rotSpinner = makeSpinner(focusCard);
+        rotSpinner = makeSpinner(focusCard, "Camera Mount Rotation Fix");
         final int[] rotVals = { 0, 90, 180, 270 };
         rotSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
             new String[] { "0 deg (Landscape Upright)", "90 deg (Portrait CW)", "180 deg (Landscape Flipped)", "270 deg (Portrait CCW)" }));
@@ -621,7 +634,7 @@ public final class MainActivity extends Activity {
 
         evLabel = smallLabel("Auto Exposure Compensation (EV): 0");
         expCard.addView(evLabel);
-        evSeek = makeSeek(24, p -> {
+        evSeek = makeSeek("Auto exposure compensation EV", 24, p -> {
             cfg.setExposureComp(p - 12);
             if (svc != null) svc.applyLiveCameraControls();
             updateControlReadouts();
@@ -630,7 +643,7 @@ public final class MainActivity extends Activity {
 
         isoLabel = smallLabel("Manual ISO: 400");
         expCard.addView(isoLabel);
-        isoSeek = makeSeek(100, p -> {
+        isoSeek = makeSeek("Manual ISO", 100, p -> {
             int iso = 50 + Math.round((p / 100f) * 3150f);
             cfg.setManualIso(iso);
             cfg.setManualExposure(true);
@@ -642,7 +655,7 @@ public final class MainActivity extends Activity {
 
         shutterLabel = smallLabel("Manual Shutter: 1/60s");
         expCard.addView(shutterLabel);
-        shutterSeek = makeSeek(SHUTTER_PRESETS_NS.length - 1, p -> {
+        shutterSeek = makeSeek("Manual shutter speed", SHUTTER_PRESETS_NS.length - 1, p -> {
             cfg.setManualShutterNs(SHUTTER_PRESETS_NS[p]);
             cfg.setManualExposure(true);
             manualExpSwitch.setChecked(true);
@@ -652,7 +665,7 @@ public final class MainActivity extends Activity {
         expCard.addView(shutterSeek);
 
         expCard.addView(smallLabel("White Balance (AWB)"));
-        awbSpinner = makeSpinner(expCard);
+        awbSpinner = makeSpinner(expCard, "White Balance (AWB)");
         final String[] awbList = { "auto", "daylight", "cloudy", "incandescent", "fluorescent", "shade" };
         awbSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, awbList));
         awbSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -677,7 +690,7 @@ public final class MainActivity extends Activity {
         expCard.addView(antiFlickerSwitch);
 
         expCard.addView(smallLabel("LED Anti-Strobe Filter Mode"));
-        antiFlickerSpinner = makeSpinner(expCard);
+        antiFlickerSpinner = makeSpinner(expCard, "LED Anti-Strobe Filter Mode");
         final String[] afModes = { "off", "60hz_hw", "60hz_tmix", "50hz_tmix" };
         antiFlickerSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
             new String[] {
@@ -704,7 +717,7 @@ public final class MainActivity extends Activity {
     private void buildSensorsRtmpTab(LinearLayout root) {
         LinearLayout netCard = makeCard(root, "YOUTUBE LIVE INGEST TARGET (MASKED KEY + DRY-RUN VALIDATOR)");
         netCard.addView(smallLabel("Ingest Endpoint Target"));
-        rtmpServerSpinner = makeSpinner(netCard);
+        rtmpServerSpinner = makeSpinner(netCard, "Ingest Endpoint Target");
         rtmpServerSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, RTMP_SERVER_LABELS));
         rtmpServerSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -721,11 +734,15 @@ public final class MainActivity extends Activity {
         rtmpServerInput = labeledEdit(netCard, "RTMP Server URL", SettingsStore.extractRtmpBase(cfg.getRtmpUrl()),
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
 
-        netCard.addView(smallLabel("Stream Key (Masked · Never Shown in Screenshots)"));
+        TextView keyLbl = smallLabel("Stream Key (Encrypted at Rest · Masked in UI)");
+        netCard.addView(keyLbl);
         LinearLayout keyRow = new LinearLayout(this);
         keyRow.setOrientation(LinearLayout.HORIZONTAL);
         keyRow.setGravity(Gravity.CENTER_VERTICAL);
         rtmpKeyInput = new EditText(this);
+        rtmpKeyInput.setId(View.generateViewId());
+        keyLbl.setLabelFor(rtmpKeyInput.getId());
+        rtmpKeyInput.setContentDescription("RTMP Stream Key");
         rtmpKeyInput.setSingleLine(true);
         rtmpKeyInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
         rtmpKeyInput.setText(SettingsStore.extractRtmpKey(cfg.getRtmpUrl()));
@@ -743,13 +760,56 @@ public final class MainActivity extends Activity {
                 ? SingleLineTransformationMethod.getInstance()
                 : PasswordTransformationMethod.getInstance());
             keyRevealBtn.setText(keyRevealed ? "Hide" : "Show");
+            keyRevealBtn.setContentDescription(keyRevealed ? "Hide RTMP stream key" : "Show RTMP stream key");
         });
+        keyRevealBtn.setContentDescription("Show RTMP stream key");
         Button pasteBtn = makeChipBtn("Paste", COL_BLUE, v -> pasteAndSplitRtmpUrl());
+        pasteBtn.setContentDescription("Paste RTMP URL or stream key from clipboard");
         LinearLayout.LayoutParams kblp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         kblp.setMargins(dp(4), 0, 0, 0);
         keyRow.addView(keyRevealBtn, kblp);
         keyRow.addView(pasteBtn, kblp);
         netCard.addView(keyRow);
+
+        TextView apiKeyLbl = smallLabel("LAN Control API Key (:8890 Auth · Empty = Open Trusted LAN)");
+        netCard.addView(apiKeyLbl);
+        LinearLayout apiKeyRow = new LinearLayout(this);
+        apiKeyRow.setOrientation(LinearLayout.HORIZONTAL);
+        apiKeyRow.setGravity(Gravity.CENTER_VERTICAL);
+        apiKeyInput = new EditText(this);
+        apiKeyInput.setId(View.generateViewId());
+        apiKeyLbl.setLabelFor(apiKeyInput.getId());
+        apiKeyInput.setContentDescription("LAN Control API Key");
+        apiKeyInput.setSingleLine(true);
+        apiKeyInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        apiKeyInput.setText(cfg.getApiKey());
+        apiKeyInput.setTextColor(Color.WHITE);
+        apiKeyInput.setHint("Optional Bearer token for POST /api/control");
+        apiKeyInput.setHintTextColor(COL_MUTED);
+        apiKeyInput.setBackground(pillBg(COL_INPUT, COL_BORDER, 8));
+        apiKeyInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+        apiKeyInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        apiKeyRow.addView(apiKeyInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        apiKeyRevealBtn = makeChipBtn("Show", COL_SLATE, v -> {
+            apiKeyRevealed = !apiKeyRevealed;
+            apiKeyInput.setTransformationMethod(apiKeyRevealed
+                ? SingleLineTransformationMethod.getInstance()
+                : PasswordTransformationMethod.getInstance());
+            apiKeyRevealBtn.setText(apiKeyRevealed ? "Hide" : "Show");
+            apiKeyRevealBtn.setContentDescription(apiKeyRevealed ? "Hide LAN API key" : "Show LAN API key");
+        });
+        apiKeyRevealBtn.setContentDescription("Show LAN API key");
+        Button genApiKeyBtn = makeChipBtn("Gen Key", COL_BLUE, v -> {
+            String token = generateApiKeyToken();
+            apiKeyInput.setText(token);
+            cfg.setApiKey(token);
+            Toast.makeText(this, "Generated & saved 24-char LAN Control API Key", Toast.LENGTH_SHORT).show();
+        });
+        genApiKeyBtn.setContentDescription("Generate random LAN Control API key");
+        apiKeyRow.addView(apiKeyRevealBtn, kblp);
+        apiKeyRow.addView(genApiKeyBtn, kblp);
+        netCard.addView(apiKeyRow);
 
         archiveInput = labeledEdit(netCard, "Companion Archive URL (:8895)", cfg.getArchiveUrl(),
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -791,11 +851,12 @@ public final class MainActivity extends Activity {
         dryRunResultView.setTypeface(Typeface.MONOSPACE);
         dryRunResultView.setPadding(0, dp(6), 0, 0);
         dryRunResultView.setVisibility(View.GONE);
+        dryRunResultView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         netCard.addView(dryRunResultView);
 
         LinearLayout hudCard = makeCard(root, "SANCTUARY GLASS STREAM HUD OVERLAY");
         hudCard.addView(smallLabel("HUD Style Profile"));
-        hudModeSpinner = makeSpinner(hudCard);
+        hudModeSpinner = makeSpinner(hudCard, "HUD Style Profile");
         final String[] hudModes = { "sanctuary_card", "minimal_pill", "clean" };
         hudModeSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
             new String[] { "Sanctuary Glass Card (Cyber-Flora)", "Minimal Top Pill + Reticles", "Clean Camera Feed (For Hub Compositor)" }));
@@ -830,10 +891,14 @@ public final class MainActivity extends Activity {
 
     private void selectTab(int tabIdx) {
         activeTab = tabIdx;
+        String[] tabNames = { "Capture and Live", "Pro Optics", "Sensors and RTMP" };
         for (int i = 0; i < 3; i++) {
-            tabPanels[i].setVisibility(i == tabIdx ? View.VISIBLE : View.GONE);
-            tabBtns[i].setBackground(pillBg(i == tabIdx ? COL_BLUE : COL_CARD, i == tabIdx ? COL_CYAN : COL_BORDER, 8));
-            tabBtns[i].setTextColor(i == tabIdx ? Color.WHITE : COL_MUTED);
+            boolean selected = (i == tabIdx);
+            tabPanels[i].setVisibility(selected ? View.VISIBLE : View.GONE);
+            tabBtns[i].setBackground(pillBg(selected ? COL_BLUE : COL_CARD, selected ? COL_CYAN : COL_BORDER, 8));
+            tabBtns[i].setTextColor(selected ? Color.WHITE : COL_MUTED);
+            tabBtns[i].setSelected(selected);
+            tabBtns[i].setContentDescription(tabNames[i] + " tab" + (selected ? ", selected" : ""));
         }
         if (mainScroll != null) mainScroll.scrollTo(0, 0);
     }
@@ -850,12 +915,15 @@ public final class MainActivity extends Activity {
             else if ("1".equals(sp.id)) shortName = sp.id + ": FRONT";
 
             Button pill = new Button(this);
-            pill.setText(shortName + String.format(Locale.US, " %.1fmm", sp.focalLengthMm));
+            String pillLabel = shortName + String.format(Locale.US, " %.1fmm", sp.focalLengthMm);
+            pill.setText(pillLabel);
             pill.setAllCaps(false);
             pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             pill.setTypeface(null, Typeface.BOLD);
             pill.setTextColor(Color.WHITE);
             boolean sel = sp.id.equals(activeId);
+            pill.setSelected(sel);
+            pill.setContentDescription("Camera lens " + pillLabel + (sel ? ", selected" : ""));
             pill.setBackground(pillBg(sel ? COL_BLUE : COL_INPUT, sel ? COL_CYAN : COL_BORDER, 8));
             pill.setMinHeight(dp(34));
             pill.setMinimumHeight(dp(34));
@@ -914,6 +982,7 @@ public final class MainActivity extends Activity {
         }
         rtmpServerSpinner.setSelection(srvIdx);
 
+        if (apiKeyInput != null && !apiKeyInput.hasFocus()) apiKeyInput.setText(cfg.getApiKey());
         if (!archiveInput.hasFocus()) archiveInput.setText(cfg.getArchiveUrl());
         if (!stationInput.hasFocus()) stationInput.setText(cfg.getStationName());
         if (!sensorMsInput.hasFocus()) sensorMsInput.setText(String.valueOf(cfg.getSensorIntervalMs()));
@@ -1052,6 +1121,7 @@ public final class MainActivity extends Activity {
 
     private void saveConfigInputs(boolean armStation) {
         saveRtmpInputsQuietly();
+        if (apiKeyInput != null) cfg.setApiKey(apiKeyInput.getText().toString().trim());
         cfg.setArchiveUrl(archiveInput.getText().toString().trim());
         cfg.setStationName(stationInput.getText().toString().trim());
         try { cfg.setSensorIntervalMs(Integer.parseInt(sensorMsInput.getText().toString().trim())); } catch (Throwable ignored) {}
@@ -1099,16 +1169,19 @@ public final class MainActivity extends Activity {
             lp.screenBrightness = 0.01f;
             blackoutCurtain.setVisibility(View.VISIBLE);
             displayModeBtn.setText("Blackout");
+            displayModeBtn.setContentDescription("Display mode: Blackout. Tap to cycle display mode");
         } else if ("auto_sleep".equals(mode)) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
             blackoutCurtain.setVisibility(View.GONE);
             displayModeBtn.setText("AutoSleep");
+            displayModeBtn.setContentDescription("Display mode: Auto sleep. Tap to cycle display mode");
         } else {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
             blackoutCurtain.setVisibility(View.GONE);
             displayModeBtn.setText("Awake");
+            displayModeBtn.setContentDescription("Display mode: Keep awake. Tap to cycle display mode");
         }
         getWindow().setAttributes(lp);
         if (toast) Toast.makeText(this, "Display mode: " + displayModeBtn.getText(), Toast.LENGTH_SHORT).show();
@@ -1118,9 +1191,13 @@ public final class MainActivity extends Activity {
         ProCameraController.CameraSpec sp = svc != null ? svc.getCameraController().getActiveSpec() : null;
         boolean hasFlash = sp == null || sp.hasFlash;
         torchBtn.setEnabled(hasFlash);
-        torchBtn.setText(!hasFlash ? "No Flash" : (cfg.isTorchOn() ? "Torch: ON" : "Torch: OFF"));
+        String torchText = !hasFlash ? "No Flash" : (cfg.isTorchOn() ? "Torch: ON" : "Torch: OFF");
+        torchBtn.setText(torchText);
+        torchBtn.setContentDescription(torchText);
         torchBtn.setBackground(pillBg(!hasFlash ? COL_INPUT : (cfg.isTorchOn() ? COL_AMBER : COL_SLATE), COL_BORDER, 10));
-        audioBtn.setText(cfg.isAudioEnabled() ? "Mic: ON" : "Mic: MUTED");
+        String audioText = cfg.isAudioEnabled() ? "Mic: ON" : "Mic: MUTED";
+        audioBtn.setText(audioText);
+        audioBtn.setContentDescription(audioText);
         audioBtn.setBackground(pillBg(cfg.isAudioEnabled() ? COL_BLUE : COL_RED, COL_BORDER, 10));
     }
 
@@ -1128,24 +1205,41 @@ public final class MainActivity extends Activity {
         ProCameraController.CameraSpec sp = svc != null ? svc.getCameraController().getActiveSpec() : null;
         float d = cfg.getFocusDistance();
         String cm = d > 0.05f ? String.format(Locale.US, " (~%.1fcm)", 100f / d) : " (Infinity)";
+        String focusText;
         if (sp != null && sp.minFocusDiopter <= 0f) {
-            focusLabel.setText("Focus: Fixed Infinity Lens");
+            focusText = "Focus: Fixed Infinity Lens";
         } else {
-            focusLabel.setText(cfg.isManualFocus()
+            focusText = cfg.isManualFocus()
                 ? String.format(Locale.US, "Focus: MANUAL %.2fD%s [max %.0fD]", d, cm, sp != null ? sp.minFocusDiopter : 10f)
-                : "Focus: AUTO Continuous");
+                : "Focus: AUTO Continuous";
         }
-        evLabel.setText("Auto Exposure Bias (EV): " + cfg.getExposureComp());
-        isoLabel.setText(cfg.isManualExposure() ? ("Manual ISO: " + cfg.getManualIso()) : "ISO: AUTO");
-        shutterLabel.setText(cfg.isManualExposure() ? ("Manual Shutter: 1/" + Math.max(1, Math.round(1e9 / cfg.getManualShutterNs())) + "s") : "Shutter: AUTO");
-        zoomLabel.setText(String.format(Locale.US, "Zoom Ratio: %.1fx", cfg.getZoomRatio()));
+        focusLabel.setText(focusText);
+        if (focusSeek != null) focusSeek.setContentDescription(focusText);
+
+        String evText = "Auto Exposure Bias (EV): " + cfg.getExposureComp();
+        evLabel.setText(evText);
+        if (evSeek != null) evSeek.setContentDescription(evText);
+
+        String isoText = cfg.isManualExposure() ? ("Manual ISO: " + cfg.getManualIso()) : "ISO: AUTO";
+        isoLabel.setText(isoText);
+        if (isoSeek != null) isoSeek.setContentDescription(isoText);
+
+        String shutterText = cfg.isManualExposure() ? ("Manual Shutter: 1/" + Math.max(1, Math.round(1e9 / cfg.getManualShutterNs())) + "s") : "Shutter: AUTO";
+        shutterLabel.setText(shutterText);
+        if (shutterSeek != null) shutterSeek.setContentDescription(shutterText);
+
+        String zoomText = String.format(Locale.US, "Zoom Ratio: %.1fx", cfg.getZoomRatio());
+        zoomLabel.setText(zoomText);
+        if (zoomSeek != null) zoomSeek.setContentDescription(zoomText);
     }
 
     private void refreshUiTick() {
         if (svc == null) return;
         TelemetryCollector t = svc.getTelemetry();
         boolean live = svc.isStreaming();
-        streamToggleBtn.setText(live ? "STOP Live RTMP" : "Go Live (RTMP)");
+        String streamBtnText = live ? "STOP Live RTMP" : "Go Live (RTMP)";
+        streamToggleBtn.setText(streamBtnText);
+        streamToggleBtn.setContentDescription(streamBtnText);
         streamToggleBtn.setBackground(pillBg(live ? COL_RED : COL_GREEN, COL_BORDER, 10));
 
         liveBannerView.setTextColor(live ? Color.parseColor("#4ADE80")
@@ -1325,8 +1419,19 @@ public final class MainActivity extends Activity {
         return card;
     }
 
-    private Spinner makeSpinner(LinearLayout parent) {
+    private static String generateApiKeyToken() {
+        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        SecureRandom rng = new SecureRandom();
+        StringBuilder sb = new StringBuilder(24);
+        for (int i = 0; i < 24; i++) {
+            sb.append(alphabet.charAt(rng.nextInt(alphabet.length())));
+        }
+        return sb.toString();
+    }
+
+    private Spinner makeSpinner(LinearLayout parent, String contentDesc) {
         Spinner sp = new Spinner(this);
+        sp.setContentDescription(contentDesc);
         sp.setBackground(pillBg(COL_INPUT, COL_BORDER, 8));
         sp.setPadding(dp(8), dp(4), dp(8), dp(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1352,8 +1457,12 @@ public final class MainActivity extends Activity {
     }
 
     private EditText labeledEdit(LinearLayout parent, String label, String val, int inputType) {
-        parent.addView(smallLabel(label));
+        TextView lbl = smallLabel(label);
+        parent.addView(lbl);
         EditText e = new EditText(this);
+        e.setId(View.generateViewId());
+        lbl.setLabelFor(e.getId());
+        e.setContentDescription(label);
         e.setSingleLine(true);
         e.setInputType(inputType);
         e.setText(val);
@@ -1368,6 +1477,7 @@ public final class MainActivity extends Activity {
     private Button makeChipBtn(String label, int fillColor, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(label);
+        b.setContentDescription(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
@@ -1385,6 +1495,7 @@ public final class MainActivity extends Activity {
     private Button makeBtn(String label, String hex, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(label);
+        b.setContentDescription(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setTypeface(null, Typeface.BOLD);
@@ -1399,6 +1510,7 @@ public final class MainActivity extends Activity {
         int col = colorOrHex instanceof Integer ? (Integer) colorOrHex : Color.parseColor((String) colorOrHex);
         Button b = new Button(this);
         b.setText(label);
+        b.setContentDescription(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setTypeface(null, Typeface.BOLD);
@@ -1421,6 +1533,7 @@ public final class MainActivity extends Activity {
     private Switch makeSwitch(String label, boolean checked, android.widget.CompoundButton.OnCheckedChangeListener l) {
         Switch sw = new Switch(this);
         sw.setText(label);
+        sw.setContentDescription(label);
         sw.setTextColor(Color.WHITE);
         sw.setChecked(checked);
         sw.setPadding(0, dp(6), 0, dp(6));
@@ -1431,14 +1544,16 @@ public final class MainActivity extends Activity {
     private CheckBox makeCheck(String label, boolean checked, java.util.function.Consumer<Boolean> onToggle) {
         CheckBox c = new CheckBox(this);
         c.setText(label);
+        c.setContentDescription(label);
         c.setTextColor(COL_TEXT);
         c.setChecked(checked);
         c.setOnCheckedChangeListener((b, on) -> onToggle.accept(on));
         return c;
     }
 
-    private SeekBar makeSeek(int max, java.util.function.IntConsumer onChange) {
+    private SeekBar makeSeek(String contentDesc, int max, java.util.function.IntConsumer onChange) {
         SeekBar sb = new SeekBar(this);
+        sb.setContentDescription(contentDesc);
         sb.setMax(max);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) { if (fromUser) onChange.accept(progress); }

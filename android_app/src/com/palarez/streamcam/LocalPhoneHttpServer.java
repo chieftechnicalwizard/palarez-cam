@@ -81,6 +81,10 @@ public final class LocalPhoneHttpServer {
         void streamFlvTo(OutputStream out, boolean cleanHud) throws IOException;
         /** Applies a JSON control payload atomically and returns updated {@code status}. */
         JSONObject applyControlJson(JSONObject cmd);
+        /** Returns true when a shared-secret LAN API key is configured for mutating endpoints. */
+        boolean isApiAuthRequired();
+        /** Constant-time validation of a caller-supplied Bearer/API token against the stored key. */
+        boolean checkApiAuth(String token);
     }
 
     private final int port;
@@ -140,16 +144,30 @@ public final class LocalPhoneHttpServer {
             String query = fullPath.contains("?") ? fullPath.substring(fullPath.indexOf('?') + 1) : "";
 
             long contentLength = 0;
+            String authToken = "";
             String headerLine;
             int headerCount = 0;
             while (headerCount++ < 64 && (headerLine = readLine(in)) != null && !headerLine.isEmpty()) {
                 int idx = headerLine.indexOf(':');
-                if (idx > 0 && "content-length".equalsIgnoreCase(headerLine.substring(0, idx).trim())) {
+                if (idx <= 0) continue;
+                String hName = headerLine.substring(0, idx).trim();
+                String hVal = headerLine.substring(idx + 1).trim();
+                if ("content-length".equalsIgnoreCase(hName)) {
                     try {
-                        long parsedLen = Long.parseLong(headerLine.substring(idx + 1).trim());
+                        long parsedLen = Long.parseLong(hVal);
                         contentLength = Math.max(0L, parsedLen);
                     } catch (NumberFormatException ignored) {}
+                } else if ("authorization".equalsIgnoreCase(hName)) {
+                    if (hVal.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                        authToken = hVal.substring(7).trim();
+                    }
+                } else if ("x-api-key".equalsIgnoreCase(hName) && authToken.isEmpty()) {
+                    authToken = hVal;
                 }
+            }
+            if (authToken.isEmpty()) {
+                String qKey = queryParam(query, "api_key");
+                if (!qKey.isEmpty()) authToken = qKey;
             }
 
             if ("OPTIONS".equals(method)) {
@@ -174,15 +192,23 @@ public final class LocalPhoneHttpServer {
                     "<button onclick=\"cmd({snap:true})\">Snap Photo</button>" +
                     "<button onclick=\"validate()\" style='background:#0d9488'>Dry-Run Validate Ingest</button>" +
                     "<button onclick=\"confirmGoLive()\" style='background:#059669'>Go Live RTMP</button>" +
-                    "<button onclick=\"confirmStopLive()\" style='background:#dc2626'>Stop RTMP</button></div>" +
+                    "<button onclick=\"confirmStopLive()\" style='background:#dc2626'>Stop RTMP</button>" +
+                    "<button id='keyBtn' onclick=\"promptApiKey()\" style='background:#334155'>API Key</button></div>" +
                     "<pre id='v' style='display:none'></pre><pre id='t'>Loading status &amp; priority sensors...</pre>" +
-                    "<script>async function cmd(o){await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});}" +
-                    "async function validate(){const r=await fetch('/api/rtmp/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:'{\"level\":\"handshake\"}'});" +
+                    "<script>let authReq=false;" +
+                    "function getKey(){return sessionStorage.getItem('palarez_api_key')||'';}" +
+                    "function promptApiKey(){const k=prompt('Enter PalaRez LAN Control API Key (leave empty to clear):',getKey());if(k!==null){if(k.trim())sessionStorage.setItem('palarez_api_key',k.trim());else sessionStorage.removeItem('palarez_api_key');}}" +
+                    "function authHdrs(extra){const h=Object.assign({},extra||{});const k=getKey();if(k)h['Authorization']='Bearer '+k;return h;}" +
+                    "async function authedPost(url,bodyStr){if(authReq&&!getKey())promptApiKey();let r=await fetch(url,{method:'POST',headers:authHdrs({'Content-Type':'application/json'}),body:bodyStr});" +
+                    "if(r.status===401){promptApiKey();if(getKey())r=await fetch(url,{method:'POST',headers:authHdrs({'Content-Type':'application/json'}),body:bodyStr});}return r;}" +
+                    "async function cmd(o){const r=await authedPost('/api/control',JSON.stringify(o));if(r.status===401)alert('Unauthorized: set valid LAN API Key.');}" +
+                    "async function validate(){const r=await authedPost('/api/rtmp/validate','{\"level\":\"handshake\"}');" +
                     "const el=document.getElementById('v');el.style.display='block';el.textContent='DRY-RUN RESULT (STREAM NOT STARTED):\\n'+JSON.stringify(await r.json(),null,2);}" +
                     "async function confirmGoLive(){const s=await (await fetch('/api/status')).json();if(!s.ready_for_direct_youtube){alert('Not ready: '+(s.warnings||[]).join(', '));return;}" +
                     "if(confirm('START LIVE BROADCAST to '+s.rtmp_target_masked+' ('+s.video_format+')?'))cmd({start_stream:true});}" +
                     "function confirmStopLive(){if(confirm('Stop active RTMP broadcast?'))cmd({stop_stream:true});}" +
-                    "setInterval(async()=>{const [st,tl]=await Promise.all([fetch('/api/status').then(r=>r.json()),fetch('/api/telemetry').then(r=>r.json())]);" +
+                    "setInterval(async()=>{const [st,tl]=await Promise.all([fetch('/api/status').then(r=>r.json()),fetch('/api/telemetry').then(r=>r.json())]);authReq=!!st.auth_required;" +
+                    "const kb=document.getElementById('keyBtn');if(kb)kb.textContent=authReq?(getKey()?'API Key: SET':'API Key: REQUIRED'):'API Key (Open)';" +
                     "document.getElementById('t').textContent=JSON.stringify({status:st,priority:tl.priority,audio:tl.audio,camera:tl.camera},null,2);},1000);</script>" +
                     "</body></html>";
                 sendResponse(out, "200 OK", "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
@@ -205,6 +231,7 @@ public final class LocalPhoneHttpServer {
                 String schemaJson = "{\n" +
                     "  \"api_version\": \"2.0\",\n" +
                     "  \"mdns_service\": \"_palarez-cam._tcp.local.\",\n" +
+                    "  \"auth\": \"Optional shared-secret API key (configured on phone UI). When set, POST /api/control, POST /api/audio/upload, POST /api/rtmp/validate, and GET /snapshot.jpg?fullres=1 require Authorization: Bearer <api_key> (or X-API-Key header / ?api_key= query param).\",\n" +
                     "  \"endpoints\": {\n" +
                     "    \"GET /\": \"Browser remote console with live /mjpeg preview, quick toggles, dry-run validator & 2-step Go Live confirmation\",\n" +
                     "    \"GET /api/capabilities\": \"Static lens inventory, broadcast presets, supported resolutions/FPS, HUD modes & hardware sensor flags\",\n" +
@@ -288,6 +315,10 @@ public final class LocalPhoneHttpServer {
 
             if ("GET".equals(method) && "/snapshot.jpg".equals(path)) {
                 boolean fullRes = queryFlag(query, "fullres");
+                if (fullRes && !isAuthorized(authToken)) {
+                    sendUnauthorized(out);
+                    return;
+                }
                 boolean clean = queryFlag(query, "clean");
                 byte[] jpg = delegate.getSnapshotJpeg(fullRes, clean);
                 if (jpg == null || jpg.length == 0) {
@@ -336,6 +367,10 @@ public final class LocalPhoneHttpServer {
             }
 
             if ("POST".equals(method) && "/api/audio/upload".equals(path)) {
+                if (!isAuthorized(authToken)) {
+                    sendUnauthorized(out);
+                    return;
+                }
                 sock.setSoTimeout(60000);
                 String name = queryParam(query, "name");
                 JSONObject res = delegate.uploadAudioTrack(name, in, contentLength);
@@ -345,6 +380,11 @@ public final class LocalPhoneHttpServer {
             }
 
             if ("POST".equals(method) && "/api/rtmp/validate".equals(path)) {
+                if (!isAuthorized(authToken)) {
+                    if (contentLength > 0 && contentLength <= 65536L) readBytes(in, (int) contentLength);
+                    sendUnauthorized(out);
+                    return;
+                }
                 byte[] body = readBytes(in, (int) Math.min(contentLength, 65536L));
                 JSONObject opts;
                 try {
@@ -360,6 +400,11 @@ public final class LocalPhoneHttpServer {
             }
 
             if ("POST".equals(method) && "/api/control".equals(path)) {
+                if (!isAuthorized(authToken)) {
+                    if (contentLength > 0 && contentLength <= 65536L) readBytes(in, (int) contentLength);
+                    sendUnauthorized(out);
+                    return;
+                }
                 byte[] body = readBytes(in, (int) Math.min(contentLength, 65536L));
                 JSONObject cmd;
                 try {
@@ -398,9 +443,25 @@ public final class LocalPhoneHttpServer {
         return "";
     }
 
+    private boolean isAuthorized(String token) {
+        if (!delegate.isApiAuthRequired()) return true;
+        return delegate.checkApiAuth(token);
+    }
+
+    private static void sendUnauthorized(OutputStream out) throws IOException {
+        byte[] body = "{\"ok\":false,\"error\":\"Unauthorized: valid Authorization: Bearer <api_key> required\"}"
+            .getBytes(StandardCharsets.UTF_8);
+        String hdr = String.format(Locale.US,
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"PalaRez StreamCam\"\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %d\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-API-Key\r\nConnection: close\r\n\r\n",
+            body.length);
+        out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        out.write(body);
+        out.flush();
+    }
+
     private static void sendResponse(OutputStream out, String status, String ctype, byte[] body) throws IOException {
         String hdr = String.format(Locale.US,
-            "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-API-Key\r\nConnection: close\r\n\r\n",
             status, ctype, body.length);
         out.write(hdr.getBytes(StandardCharsets.US_ASCII));
         out.write(body);

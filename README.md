@@ -254,6 +254,11 @@ Every phone advertises `_palarez-cam._tcp.` over mDNS (`NsdManager`) on port `88
 | `POST /api/control` | Atomic JSON configuration, live Camera2 tuning, external sensor injection, music transport, arming & stream start/stop |
 
 > **Note on `?clean=1`**: Requesting `/snapshot.jpg?clean=1` or `/mjpeg?clean=1` renders an un-overlaid `640x360` offscreen pass without changing the active broadcast HUD. Because `/stream.flv` shares the single hardware H.264 encoder with outbound RTMP, requesting `/stream.flv?clean=1` sets `hud_mode` to `"clean"` persistently until re-enabled via UI or `POST /api/control`.
+>
+> **Security & LAN API Authentication**:
+> - **LAN Control API Key**: Empty by default for single-operator trusted LANs (surfaces `LAN_API_UNAUTHENTICATED` in `/api/status` warnings). On shared Wi-Fi networks, configure a key in **Tab 3 (`SENSORS & RTMP` → LAN Control API Key)** (or click **Gen Key**); once set, `POST /api/control`, `POST /api/audio/upload`, `POST /api/rtmp/validate`, and `GET /snapshot.jpg?fullres=1` require `Authorization: Bearer <api_key>` (or `X-API-Key` header / `?api_key=` query parameter), while the embedded browser console prompts and stores the key in `sessionStorage` and `scripts/palarez_ingest_ctl.py` reads `--api-key` / `PALAREZ_API_KEY`.
+> - **Secrets Encrypted at Rest**: Both the RTMP stream URL/key and LAN API key are encrypted in `SharedPreferences` via `AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit key).
+> - **Strict TLS Network Security Config**: `AndroidManifest.xml` uses `network_security_config.xml` (`cleartextTrafficPermitted="false"` globally) while allowing cleartext companion archival strictly to loopback (`localhost`/`127.0.0.1`), `.local` mDNS hosts, link-local, and RFC1918 private LAN addresses.
 
 ### Common API Examples
 

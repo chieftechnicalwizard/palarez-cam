@@ -2,9 +2,18 @@ package com.palarez.streamcam;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * SettingsStore — Persistent {@link SharedPreferences} Backing Store for All Pro Camera2,
@@ -56,10 +65,90 @@ public final class SettingsStore {
     ));
 
     private static final String PREFS = "palarez_streamcam_prefs";
+    private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
+    private static final String KEYSTORE_ALIAS = "palarez_secrets_aes_v1";
+    private static final String AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding";
+    private static final int GCM_TAG_BITS = 128;
+    private static final String DEFAULT_RTMP_URL = "rtmps://a.rtmps.youtube.com/live2/";
+    private static final String KEY_RTMP_URL_LEGACY = "rtmp_url";
+    private static final String KEY_RTMP_URL_ENC = "rtmp_url_enc";
+    private static final String KEY_API_KEY_ENC = "api_key_enc";
     private final SharedPreferences prefs;
 
     public SettingsStore(Context ctx) {
         this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        migrateLegacyPlaintextSecrets();
+    }
+
+    private void migrateLegacyPlaintextSecrets() {
+        if (prefs.contains(KEY_RTMP_URL_LEGACY)) {
+            String legacy = prefs.getString(KEY_RTMP_URL_LEGACY, "");
+            if (legacy != null && !legacy.trim().isEmpty()) {
+                String enc = encryptSecret(legacy.trim());
+                if (enc != null) {
+                    prefs.edit().putString(KEY_RTMP_URL_ENC, enc).remove(KEY_RTMP_URL_LEGACY).apply();
+                    return;
+                }
+            }
+            prefs.edit().remove(KEY_RTMP_URL_LEGACY).apply();
+        }
+    }
+
+    private static synchronized SecretKey getOrCreateKeystoreKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+        ks.load(null);
+        if (ks.containsAlias(KEYSTORE_ALIAS)) {
+            KeyStore.Entry entry = ks.getEntry(KEYSTORE_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build();
+        kg.init(spec);
+        return kg.generateKey();
+    }
+
+    private static String encryptSecret(String plaintext) {
+        if (plaintext == null || plaintext.isEmpty()) return "";
+        try {
+            SecretKey key = getOrCreateKeystoreKey();
+            Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            byte[] ct = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+            byte[] blob = new byte[1 + iv.length + ct.length];
+            blob[0] = (byte) iv.length;
+            System.arraycopy(iv, 0, blob, 1, iv.length);
+            System.arraycopy(ct, 0, blob, 1 + iv.length, ct.length);
+            return Base64.encodeToString(blob, Base64.NO_WRAP);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String decryptSecret(String encoded) {
+        if (encoded == null || encoded.isEmpty()) return "";
+        try {
+            byte[] blob = Base64.decode(encoded, Base64.NO_WRAP);
+            if (blob.length < 1 + 12 + 16) return "";
+            int ivLen = blob[0] & 0xFF;
+            if (ivLen < 12 || blob.length <= 1 + ivLen) return "";
+            SecretKey key = getOrCreateKeystoreKey();
+            Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
+            GCMParameterSpec spec = new GCMParameterSpec(GCM_TAG_BITS, blob, 1, ivLen);
+            cipher.init(Cipher.DECRYPT_MODE, key, spec);
+            byte[] pt = cipher.doFinal(blob, 1 + ivLen, blob.length - 1 - ivLen);
+            return new String(pt, StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     public String getCameraId() { return prefs.getString("camera_id", "0"); }
@@ -203,9 +292,50 @@ public final class SettingsStore {
     public String getDisplayMode() { return prefs.getString("display_mode", "keep_awake"); }
     public void setDisplayMode(String v) { prefs.edit().putString("display_mode", v).apply(); }
 
-    // YouTube Live RTMP/RTMPS & Companion Archive
-    public String getRtmpUrl() { return prefs.getString("rtmp_url", "rtmps://a.rtmps.youtube.com/live2/"); }
-    public void setRtmpUrl(String v) { prefs.edit().putString("rtmp_url", v == null ? "" : v.trim()).apply(); }
+    // YouTube Live RTMP/RTMPS & Companion Archive (encrypted at rest via AndroidKeyStore AES-256-GCM)
+    public String getRtmpUrl() {
+        migrateLegacyPlaintextSecrets();
+        String enc = prefs.getString(KEY_RTMP_URL_ENC, "");
+        if (enc == null || enc.isEmpty()) return DEFAULT_RTMP_URL;
+        String dec = decryptSecret(enc);
+        return dec.isEmpty() ? DEFAULT_RTMP_URL : dec;
+    }
+
+    public void setRtmpUrl(String v) {
+        String clean = v == null ? "" : v.trim();
+        SharedPreferences.Editor ed = prefs.edit().remove(KEY_RTMP_URL_LEGACY);
+        if (clean.isEmpty()) {
+            ed.remove(KEY_RTMP_URL_ENC).apply();
+            return;
+        }
+        String enc = encryptSecret(clean);
+        if (enc != null) {
+            ed.putString(KEY_RTMP_URL_ENC, enc).apply();
+        }
+    }
+
+    // Optional shared-secret API key for LAN HTTP control endpoints (:8890); encrypted at rest
+    public String getApiKey() {
+        String enc = prefs.getString(KEY_API_KEY_ENC, "");
+        if (enc == null || enc.isEmpty()) return "";
+        return decryptSecret(enc);
+    }
+
+    public void setApiKey(String v) {
+        String clean = v == null ? "" : v.trim();
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_API_KEY_ENC).apply();
+            return;
+        }
+        String enc = encryptSecret(clean);
+        if (enc != null) {
+            prefs.edit().putString(KEY_API_KEY_ENC, enc).apply();
+        }
+    }
+
+    public boolean hasApiKey() {
+        return !getApiKey().isEmpty();
+    }
 
     public boolean isArmed() { return prefs.getBoolean("rtmp_armed", false); }
     public void setArmed(boolean v) { prefs.edit().putBoolean("rtmp_armed", v).apply(); }

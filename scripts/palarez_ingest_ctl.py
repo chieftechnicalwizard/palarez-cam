@@ -35,18 +35,28 @@ from typing import Any
 
 
 DEFAULT_SECRETS_ENV = os.environ.get("PALAREZ_SECRETS_ENV", ".env")
+DEFAULT_API_KEY = os.environ.get("PALAREZ_API_KEY", "")
 
 
-def http_json(url: str, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 8.0) -> Any:
+def http_json(url: str, method: str = "GET", payload: dict[str, Any] | None = None,
+              timeout: float = 8.0, api_key: str = "") -> Any:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if payload is not None else {}
+    token = (api_key or DEFAULT_API_KEY).strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def http_bytes(url: str, timeout: float = 8.0) -> bytes:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+def http_bytes(url: str, timeout: float = 8.0, api_key: str = "") -> bytes:
+    headers = {}
+    token = (api_key or DEFAULT_API_KEY).strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -150,7 +160,7 @@ def cmd_stage_hub(args: argparse.Namespace) -> int:
     if args.station:
         ctrl["station_name"] = args.station
 
-    ctrl_res = http_json(f"{base}/api/control", method="POST", payload=ctrl, timeout=10.0)
+    ctrl_res = http_json(f"{base}/api/control", method="POST", payload=ctrl, timeout=10.0, api_key=args.api_key)
     if ctrl_res.get("restart_performed"):
         import time as _time
         _time.sleep(2.0)
@@ -169,7 +179,7 @@ def cmd_stage_hub(args: argparse.Namespace) -> int:
     snap_bytes = 0
     if args.verify_frame:
         snap_q = "?clean=1" if args.hud_mode == "clean" else ""
-        jpg = http_bytes(f"{base}/snapshot.jpg{snap_q}", timeout=6.0)
+        jpg = http_bytes(f"{base}/snapshot.jpg{snap_q}", timeout=6.0, api_key=args.api_key)
         Path(args.verify_frame).write_bytes(jpg)
         snap_bytes = len(jpg)
 
@@ -215,10 +225,10 @@ def cmd_stage_youtube(args: argparse.Namespace) -> int:
         ctrl["rtmp_server"] = args.rtmp_server
         ctrl["stream_key"] = key
 
-    ctrl_res = http_json(f"{base}/api/control", method="POST", payload=ctrl, timeout=10.0)
+    ctrl_res = http_json(f"{base}/api/control", method="POST", payload=ctrl, timeout=10.0, api_key=args.api_key)
     val_res = None
     if not args.skip_validate:
-        val_res = http_json(f"{base}/api/rtmp/validate", method="POST", payload={"level": "handshake"}, timeout=12.0)
+        val_res = http_json(f"{base}/api/rtmp/validate", method="POST", payload={"level": "handshake"}, timeout=12.0, api_key=args.api_key)
 
     print(json.dumps({
         "mode": "direct_youtube",
@@ -233,7 +243,7 @@ def cmd_stage_youtube(args: argparse.Namespace) -> int:
 def cmd_validate(args: argparse.Namespace) -> int:
     base = f"http://{args.phone}:{args.port}"
     payload = {"rtmp_url": args.rtmp_url} if args.rtmp_url else {"level": "handshake"}
-    res = http_json(f"{base}/api/rtmp/validate", method="POST", payload=payload, timeout=12.0)
+    res = http_json(f"{base}/api/rtmp/validate", method="POST", payload=payload, timeout=12.0, api_key=args.api_key)
     print(json.dumps(res, indent=2))
     return 0 if res.get("ok") else 1
 
@@ -243,24 +253,25 @@ def cmd_go_live(args: argparse.Namespace) -> int:
         print("Refusing to start live broadcast without explicit --yes-go-live flag.", file=sys.stderr)
         return 2
     base = f"http://{args.phone}:{args.port}"
-    st = http_json(f"{base}/api/status")
+    st = http_json(f"{base}/api/status", api_key=args.api_key)
     if not st.get("ready_for_direct_youtube"):
         print(json.dumps({"error": "Phone not ready for direct YouTube broadcast", "status": st}, indent=2), file=sys.stderr)
         return 1
-    res = http_json(f"{base}/api/control", method="POST", payload={"start_stream": True})
+    res = http_json(f"{base}/api/control", method="POST", payload={"start_stream": True}, api_key=args.api_key)
     print(json.dumps(res, indent=2))
     return 0
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
     base = f"http://{args.phone}:{args.port}"
-    res = http_json(f"{base}/api/control", method="POST", payload={"stop_stream": True})
+    res = http_json(f"{base}/api/control", method="POST", payload={"stop_stream": True}, api_key=args.api_key)
     print(json.dumps(res, indent=2))
     return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="PalaRez StreamCam Agent Ingest Control CLI")
+    ap.add_argument("--api-key", default=DEFAULT_API_KEY, help="Optional Bearer token for phone LAN API (or set PALAREZ_API_KEY)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_disc = sub.add_parser("discover", help="Find phones via mDNS / companion hub / direct IPs")
